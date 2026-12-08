@@ -432,7 +432,58 @@
     margin-bottom:30px;
   }
 
-  @media (max-width:420px){
+  /* name entry + leaderboard */
+.name-field{margin-bottom:26px;max-width:320px;}
+.name-field label{display:block;font-size:13px;color:var(--gray);margin-bottom:8px;}
+.name-input{
+width:100%;
+font-size:16px;
+padding:12px 12px;
+border:1px solid var(--border);
+border-radius:3px;
+background:#ffffff;
+color:var(--text);
+font-family:var(--font);
+}
+.name-input:focus{outline:none;border-color:var(--border-dark);}
+.btn-secondary{
+align-self:flex-start;
+background:#ffffff;
+color:var(--text);
+border:1px solid var(--border-dark);
+padding:12px 24px;
+font-size:15px;
+font-weight:600;
+border-radius:3px;
+cursor:pointer;
+}
+.btn-row{display:flex;gap:10px;flex-wrap:wrap;}
+.lb-wrap{width:100%;max-width:420px;margin-bottom:30px;text-align:left;}
+.lb-title{font-size:15px;font-weight:600;margin-bottom:12px;}
+.lb-status{font-size:13px;color:var(--gray);margin-bottom:10px;}
+.lb-table{width:100%;border-collapse:collapse;font-size:14px;}
+.lb-table th{
+text-align:left;font-size:12px;font-weight:600;color:var(--gray);
+padding:6px 8px;border-bottom:1px solid var(--border-dark);
+}
+.lb-table td{padding:9px 8px;border-bottom:1px solid var(--bg-alt);font-variant-numeric:tabular-nums;}
+.lb-table .lb-rank{width:42px;color:var(--gray);}
+.lb-table .lb-iq{text-align:right;font-weight:600;width:56px;}
+.lb-table th.lb-iq{text-align:right;}
+.lb-table .lb-name{word-break:break-word;}
+.lb-table tr.lb-me td{background:var(--bg-alt);font-weight:600;}
+.lb-date{display:block;font-size:11.5px;font-weight:400;color:var(--gray);margin-top:2px;}
+.lb-you{font-size:12px;color:var(--gray);font-weight:400;}
+.lb-gap td{text-align:center;color:var(--gray);border-bottom:none;padding:2px 0;}
+.name-msg{font-size:13px;color:#b00020;margin-top:8px;min-height:1em;}
+.retry-row{display:flex;gap:8px;align-items:center;margin-top:10px;}
+.retry-row .name-input{flex:1;min-width:0;}
+.retry-row .btn-secondary{padding:11px 18px;}
+.rank-summary{font-size:15px;font-weight:600;margin-bottom:8px;}
+.lb-link{background:none;border:none;padding:0;font:inherit;font-size:13px;color:var(--text);text-decoration:underline;cursor:pointer;}
+.leaderboard-screen{flex:1;display:flex;flex-direction:column;align-items:center;padding-top:20px;}
+
+@media (max-width:420px){
     .app{padding:20px 16px 48px;}
     .landing h1{font-size:25px;}
     .iq-display{font-size:58px;}
@@ -714,8 +765,291 @@
     answers: {matrix:[], numberSeries:[], verbal:[]},
     digitSpan: null,
     symbolSearch: null,
-    results: null
+    results: null,
+    playerName: "",
+    saveStatus: "",
+    attemptId: null,
+    pendingRecord: null
   };
+
+
+  /* ============================================================
+     LEADERBOARD / SAVED RESULTS
+
+     Paste your Firebase Realtime Database URL below (no trailing
+     slash), e.g. "https://my-iq-test-default-rtdb.firebaseio.com"
+     Leave it empty to test locally: scores are then kept only in
+     this browser.
+  ============================================================ */
+  var FIREBASE_URL = "https://cognitive-assessment-ba312-default-rtdb.firebaseio.com";
+  var LOCAL_KEY = "iqTestScores";
+  var NAME_KEY = "iqTestPlayerName";
+  var MAX_NAME = 20;
+
+  function escapeHtml(str){
+    return String(str).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    });
+  }
+  function cleanName(raw){
+    return String(raw||"").replace(/\s+/g," ").trim().slice(0, MAX_NAME);
+  }
+  function loadSavedName(){
+    try { return cleanName(localStorage.getItem(NAME_KEY) || ""); } catch(e){ return ""; }
+  }
+  function rememberName(name){
+    try { localStorage.setItem(NAME_KEY, name); } catch(e){}
+  }
+
+  // One entry per name: the (case-insensitive) name becomes the database key.
+  function nameKey(name){
+    var lower = String(name).toLowerCase();
+    var out = "";
+    var chars = Array.from(lower);
+    for(var i=0;i<chars.length;i++){
+      var c = chars[i];
+      out += /[a-z0-9]/.test(c) ? c : "_" + c.codePointAt(0).toString(16) + "_";
+    }
+    return out;
+  }
+  function dbBase(){ return FIREBASE_URL.replace(/\/+$/,""); }
+  function readLocalScores(){
+    try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || "[]"); } catch(e){ return []; }
+  }
+
+  // Resolves true if nobody has used this name yet
+  function checkNameAvailable(name){
+    var key = nameKey(name);
+    if(FIREBASE_URL){
+      return fetch(dbBase() + "/scores/" + key + ".json").then(function(res){
+        if(!res.ok) throw new Error("Check failed ("+res.status+")");
+        return res.json();
+      }).then(function(data){ return data === null; });
+    }
+    return new Promise(function(resolve){
+      var list = readLocalScores();
+      for(var i=0;i<list.length;i++){
+        if(list[i] && list[i].name && nameKey(list[i].name) === key){ resolve(false); return; }
+      }
+      resolve(true);
+    });
+  }
+
+  function saveScore(record){
+    if(FIREBASE_URL){
+      return fetch(dbBase() + "/scores/" + record.rid + ".json", {
+        method:"PUT",
+        body: JSON.stringify(record)
+      }).then(function(res){
+        if(res.status === 401 || res.status === 403){
+          var err = new Error("Name taken"); err.taken = true; throw err;
+        }
+        if(!res.ok) throw new Error("Save failed ("+res.status+")");
+      });
+    }
+    return checkNameAvailable(record.name).then(function(ok){
+      if(!ok){ var err = new Error("Name taken"); err.taken = true; throw err; }
+      var list = readLocalScores();
+      list.push(record);
+      try { localStorage.setItem(LOCAL_KEY, JSON.stringify(list)); } catch(e){}
+    });
+  }
+
+  function fetchScores(){
+    if(FIREBASE_URL){
+      var url = FIREBASE_URL.replace(/\/+$/,"") + '/scores.json?orderBy=%22iq%22&limitToLast=500';
+      return fetch(url).then(function(res){
+        if(!res.ok) throw new Error("Load failed ("+res.status+")");
+        return res.json();
+      }).then(function(data){
+        var out = [];
+        if(data){ for(var k in data){ if(data.hasOwnProperty(k)) out.push(data[k]); } }
+        return out;
+      });
+    }
+    return new Promise(function(resolve){
+      var list = [];
+      try { list = JSON.parse(localStorage.getItem(LOCAL_KEY) || "[]"); } catch(e){ list = []; }
+      resolve(list);
+    });
+  }
+
+  // Every attempt counts as its own entry (same name can appear more than once),
+  // sorted high to low; ties keep the earlier result first.
+  function sortRecords(records){
+    var arr = [];
+    for(var i=0;i<records.length;i++){
+      var r = records[i];
+      if(r && typeof r.iq === "number" && r.name) arr.push(r);
+    }
+    arr.sort(function(a,b){
+      if(b.iq !== a.iq) return b.iq - a.iq;
+      return (a.ts||0) - (b.ts||0);
+    });
+    return arr;
+  }
+
+  // Equal scores share a rank (1, 2, 2, 4 ...)
+  function assignRanks(sorted){
+    var ranks = [];
+    for(var i=0;i<sorted.length;i++){
+      if(i > 0 && sorted[i].iq === sorted[i-1].iq) ranks.push(ranks[i-1]);
+      else ranks.push(i+1);
+    }
+    return ranks;
+  }
+
+  function formatDate(ts){
+    if(!ts) return "";
+    try { return new Date(ts).toLocaleDateString(undefined, {day:"numeric", month:"short", year:"numeric"}); }
+    catch(e){ return ""; }
+  }
+
+  function rankRowHtml(r, rank, isMe){
+    var date = formatDate(r.ts);
+    return '<tr class="'+(isMe?"lb-me":"")+'">' +
+      '<td class="lb-rank">'+rank+'</td>' +
+      '<td class="lb-name">'+escapeHtml(r.name)+(isMe?' <span class="lb-you">(you)</span>':'')+(date?'<span class="lb-date">'+escapeHtml(date)+'</span>':'')+'</td>' +
+      '<td class="lb-iq">'+r.iq+'</td></tr>';
+  }
+
+  function renderRankingTable(sorted, ranks, myId){
+    if(!sorted.length) return '<p class="lb-status">No results yet. Be the first!</p>';
+    var limit = Math.min(sorted.length, 50);
+    var html = '<table class="lb-table"><thead><tr><th class="lb-rank">#</th><th>Name</th><th class="lb-iq">IQ</th></tr></thead><tbody>';
+    var myIndex = -1;
+    for(var i=0;i<sorted.length;i++){
+      if(myId && sorted[i].rid === myId){ myIndex = i; break; }
+    }
+    for(var j=0;j<limit;j++){
+      html += rankRowHtml(sorted[j], ranks[j], j === myIndex);
+    }
+    // If the current player is outside the top 50, still show where they are
+    if(myIndex >= limit){
+      html += '<tr class="lb-gap"><td colspan="3">&hellip;</td></tr>';
+      html += rankRowHtml(sorted[myIndex], ranks[myIndex], true);
+    }
+    html += '</tbody></table>';
+    if(sorted.length > limit) html += '<p class="lb-status" style="margin-top:10px;">Showing top '+limit+' of '+sorted.length+' results.</p>';
+    return html;
+  }
+
+  function loadLeaderboardInto(elId){
+    var el = document.getElementById(elId);
+    if(!el) return;
+    el.innerHTML = '<p class="lb-status">Loading leaderboard…</p>';
+    fetchScores().then(function(records){
+      var target = document.getElementById(elId);
+      if(!target) return;
+      var sorted = sortRecords(records);
+      var ranks = assignRanks(sorted);
+      target.innerHTML = renderRankingTable(sorted, ranks, state.attemptId);
+
+      // "You ranked #X of Y" on the results screen
+      var summary = document.getElementById("rankSummary");
+      if(summary && state.attemptId){
+        for(var i=0;i<sorted.length;i++){
+          if(sorted[i].rid === state.attemptId){
+            var more = sorted.length >= 500 ? "+" : "";
+            summary.textContent = "You ranked #" + ranks[i] + " of " + sorted.length + more + " results.";
+            break;
+          }
+        }
+      }
+    }).catch(function(){
+      var target = document.getElementById(elId);
+      if(target) target.innerHTML = '<p class="lb-status">Could not load the leaderboard. Check your connection and try again.</p>';
+    });
+  }
+
+  function submitCurrentResult(){
+    var r = state.results;
+    state.attemptId = nameKey(state.playerName);
+    state.pendingRecord = {
+      rid: state.attemptId,
+      name: state.playerName,
+      iq: r.fullScaleIQ,
+      classification: r.classification,
+      ts: Date.now()
+    };
+    state.saveStatus = "";
+    trySave();
+  }
+
+  function trySave(){
+    if(state.saveStatus === "saving" || state.saveStatus === "saved") return;
+    state.saveStatus = "saving";
+    updateSaveStatus();
+    saveScore(state.pendingRecord).then(function(){
+      state.saveStatus = "saved";
+      rememberName("");
+      updateSaveStatus();
+      loadLeaderboardInto("lbBox");
+    }).catch(function(err){
+      state.saveStatus = (err && err.taken) ? "taken" : "error";
+      updateSaveStatus();
+      loadLeaderboardInto("lbBox");
+    });
+  }
+
+  function updateSaveStatus(){
+    var el = document.getElementById("saveStatus");
+    if(!el) return;
+    if(state.saveStatus === "saving") el.textContent = "Saving your result…";
+    else if(state.saveStatus === "saved") el.textContent = "Your result has been saved.";
+    else if(state.saveStatus === "taken"){
+      el.innerHTML = 'Someone else took the name &ldquo;'+escapeHtml(state.pendingRecord.name)+'&rdquo; while you were taking the test. Pick another name to save your result:' +
+        '<span class="retry-row"><input id="retryName" class="name-input" type="text" maxlength="'+MAX_NAME+'" placeholder="New name" onkeydown="if(event.key===\'Enter\'){event.stopPropagation();event.preventDefault();app_retryWithName();}" />' +
+        '<button class="btn-secondary" onclick="app_retryWithName()">Save</button></span>' +
+        '<span id="retryMsg" class="name-msg"></span>';
+    }
+    else if(state.saveStatus === "error") el.innerHTML = 'Could not save your result. <button class="lb-link" onclick="app_retrySave()">Try again</button>';
+    else el.textContent = "";
+  }
+
+  function retryWithName(){
+    var input = document.getElementById("retryName");
+    var msg = document.getElementById("retryMsg");
+    var name = cleanName(input ? input.value : "");
+    if(!name){ if(msg) msg.textContent = "Please enter a name."; return; }
+    if(msg) msg.textContent = "Checking…";
+    checkNameAvailable(name).then(function(ok){
+      if(!ok){
+        var m = document.getElementById("retryMsg");
+        if(m) m.textContent = "That name is already taken. Try a different one.";
+        return;
+      }
+      state.playerName = name;
+      state.attemptId = nameKey(name);
+      state.pendingRecord.name = name;
+      state.pendingRecord.rid = state.attemptId;
+      state.saveStatus = "";
+      trySave();
+    }).catch(function(){
+      var m = document.getElementById("retryMsg");
+      if(m) m.textContent = "Could not check that name. Check your connection and try again.";
+    });
+  }
+
+  function onNameInput(value){
+    state.playerName = cleanName(value);
+    var msgEl = document.getElementById("nameMsg");
+    if(msgEl) msgEl.textContent = "";
+    var btn = document.getElementById("beginBtn");
+    if(btn) btn.disabled = state.playerName.length === 0;
+  }
+
+  function showLeaderboard(){
+    state.prevScreen = state.screen;
+    state.screen = "leaderboard";
+    render();
+  }
+  function closeLeaderboard(){
+    state.screen = state.prevScreen || "landing";
+    render();
+  }
+
+  state.playerName = loadSavedName();
 
   var SECTIONS = [
     {
@@ -752,6 +1086,37 @@
      SESSION LIFECYCLE
   ============================================================ */
   function startSession(){
+    var nameEl = document.getElementById("nameInput");
+    if(nameEl) state.playerName = cleanName(nameEl.value);
+    if(!state.playerName){
+      if(nameEl) nameEl.focus();
+      return;
+    }
+    var btn = document.getElementById("beginBtn");
+    var msgEl = document.getElementById("nameMsg");
+    if(btn){ if(btn.disabled) return; btn.disabled = true; }
+    if(msgEl) msgEl.textContent = "Checking name…";
+    var chosen = state.playerName;
+    checkNameAvailable(chosen).then(function(ok){
+      if(!ok){
+        var m = document.getElementById("nameMsg");
+        if(m) m.textContent = "That name is already taken. Please choose a different one.";
+        var b2 = document.getElementById("beginBtn");
+        if(b2) b2.disabled = false;
+        var n2 = document.getElementById("nameInput");
+        if(n2) n2.focus();
+        return;
+      }
+      beginQuizSession();
+    }).catch(function(){
+      // couldn't check (e.g. offline); the final save still enforces unique names
+      beginQuizSession();
+    });
+  }
+
+  function beginQuizSession(){
+    rememberName(state.playerName);
+    state.saveStatus = "";
     state.startTime = Date.now();
     state.matrixQuestions = pickMatrixSet();
     state.numberQuestions = shuffleAndPick(NUMBER_POOL, 6).map(prepNumberQuestion);
@@ -811,6 +1176,7 @@
       computeResults();
       state.screen = "results";
       render();
+      submitCurrentResult();
     }
   }
 
@@ -1096,7 +1462,15 @@
         '<h1>Cognitive Assessment Demonstration</h1>' +
         '<p class="subtitle">A simulated, multi-domain cognitive assessment inspired by standardized IQ testing formats. This is an educational demonstration, not a clinical instrument.</p>' +
         '<p class="meta">Estimated time: 15–25 minutes</p>' +
-        '<button class="btn-primary" onclick="app_startSession()">Begin</button>' +
+        '<div class="name-field">' +
+          '<label for="nameInput">Your name (shown on the leaderboard)</label>' +
+          '<input id="nameInput" class="name-input" type="text" maxlength="'+MAX_NAME+'" autocomplete="nickname" placeholder="Enter a name" value="'+escapeHtml(state.playerName)+'" oninput="app_onNameInput(this.value)" />' +
+          '<p class="name-msg" id="nameMsg"></p>' +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button id="beginBtn" class="btn-primary" '+(state.playerName?"":"disabled")+' onclick="app_startSession()">Begin</button>' +
+          '<button class="btn-secondary" onclick="app_showLeaderboard()">Leaderboard</button>' +
+        '</div>' +
       '</div>'
     );
   }
@@ -1247,6 +1621,12 @@
         '<p class="percentile-label">'+r.percentileText+' percentile &middot; '+r.classification+'</p>' +
         '<p class="sem-label">Standard Error of Measurement: ±5 points</p>' +
         '<div class="score-breakdown">'+barsHtml+'</div>' +
+        '<div class="lb-wrap">' +
+          '<p class="lb-title">Leaderboard</p>' +
+          '<p class="rank-summary" id="rankSummary"></p>' +
+          '<p class="lb-status" id="saveStatus"></p>' +
+          '<div id="lbBox"></div>' +
+        '</div>' +
         '<div class="disclaimer-box">This demonstration is for educational purposes only. It is not a clinically validated IQ test. A proper assessment requires administration by a licensed psychologist using standardized instruments such as the WAIS-IV or Stanford-Binet 5 under controlled conditions.</div>' +
         '<button class="btn-primary" onclick="window.location.reload()">Retake Assessment</button>' +
       '</div>'
@@ -1256,6 +1636,21 @@
   /* ============================================================
      MAIN RENDER DISPATCH
   ============================================================ */
+  function renderLeaderboardScreen(){
+    return (
+      '<div class="leaderboard-screen">' +
+        '<div class="lb-wrap">' +
+          '<p class="lb-title">Leaderboard</p>' +
+          '<div id="lbBox"></div>' +
+        '</div>' +
+        '<div class="btn-row">' +
+          '<button class="btn-primary" onclick="app_closeLeaderboard()">Back</button>' +
+          '<button class="btn-secondary" onclick="app_refreshLeaderboard()">Refresh</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function render(){
     var html = "";
     if(state.screen === "landing"){
@@ -1271,8 +1666,15 @@
       html = renderSectionCompleteScreen();
     } else if(state.screen === "results"){
       html = renderResultsScreen();
+    } else if(state.screen === "leaderboard"){
+      html = renderLeaderboardScreen();
     }
     appEl.innerHTML = html;
+    if(state.screen === "leaderboard"){
+      loadLeaderboardInto("lbBox");
+    } else if(state.screen === "results"){
+      updateSaveStatus();
+    }
   }
 
   /* ============================================================
@@ -1331,6 +1733,12 @@
   window.app_submitDigitInput = submitDigitInput;
   window.app_clickSymbolCell = clickSymbolCell;
   window.app_newSymbolRound = newSymbolRound;
+  window.app_onNameInput = onNameInput;
+  window.app_showLeaderboard = showLeaderboard;
+  window.app_closeLeaderboard = closeLeaderboard;
+  window.app_retrySave = trySave;
+  window.app_retryWithName = retryWithName;
+  window.app_refreshLeaderboard = function(){ loadLeaderboardInto("lbBox"); };
 
   /* ============================================================
      INIT
